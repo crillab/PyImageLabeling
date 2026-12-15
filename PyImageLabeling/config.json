@@ -187,6 +187,15 @@
                 "shortcut": ""
             },
             {
+                "name": "ml_models",
+                "name_view": "Models…",
+                "icon": "loaded",
+                "tooltip": "The models of the project: add saved models, choose which ones predict (several at once), and on which images; save the model just trained",
+                "checkable": false,
+                "slot": "ml_open_models",
+                "shortcut": ""
+            },
+            {
                 "name": "ml_predict",
                 "name_view": "Predict Current",
                 "icon": "magic_ball",

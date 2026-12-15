@@ -37,6 +37,11 @@ def _no_modals(monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "question",
         staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    # Predict Current with every checked model on the image: use them all
+    from PyImageLabeling.controller.settings.ModelsDialog import (
+        ChooseModelsDialog)
+    monkeypatch.setattr(ChooseModelsDialog, "ask",
+                        classmethod(lambda cls, parent, entries, *a: entries))
 
 
 @pytest.fixture(autouse=True)

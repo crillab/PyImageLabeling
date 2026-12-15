@@ -68,11 +68,13 @@ def _card_label(entry):
     return out
 
 
-def build_card(labels, notes="", training=None):
+def build_card(labels, notes="", training=None, image_filter=""):
     """A card dict.
 
     labels: [{"class", "label_id", "name", "color", "validation_iou"
-    (optional)}] (color: QColor or [r, g, b]); training: short summary of how the model was trained.
+    (optional)}] (color: QColor or [r, g, b]); training: short summary of how the model was trained;
+    image_filter: the images the model is meant for (text their names
+    contain, as the Images column of the Models window), "" = all.
     """
     return {
         "format": CARD_FORMAT,
@@ -81,6 +83,7 @@ def build_card(labels, notes="", training=None):
         "labels": [_card_label(entry) for entry in labels],
         "notes": notes or "",
         "training": dict(training or {}),
+        "image_filter": image_filter or "",
     }
 
 
@@ -110,7 +113,14 @@ def validate_card(card, class_to_label_id=None):
         expected = [cls for cls, _ in model_classes(class_to_label_id)]
         if classes != expected:
             return None
+    if not isinstance(card.get("image_filter", ""), str):
+        card["image_filter"] = ""
     return card
+
+
+def card_filter(card):
+    """The image filter a card proposes ("" = all images)."""
+    return str((card or {}).get("image_filter") or "").strip()
 
 
 def read_card(model_path, class_to_label_id=None):

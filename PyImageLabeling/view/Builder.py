@@ -405,6 +405,20 @@ class Builder:
                 self.view.buttons_ml_bar[btn_name].setObjectName("without_parameters")
                 actions_layout.addWidget(self.view.buttons_ml_bar[btn_name])
 
+        # under Models…: which models predict now
+        models_button = self.view.buttons_ml_bar.get("ml_models")
+        self.view.ml_models_label = QLabel()
+        self.view.ml_models_label.setWordWrap(True)
+        self.view.ml_models_label.setText(
+            "No model: train one, or add one in Models…")
+        self.view.ml_models_label.setStyleSheet(
+            "color: gray; font-size: 11px; padding-left: 4px;")
+        if models_button is not None:
+            index = actions_layout.indexOf(models_button)
+            actions_layout.insertWidget(index + 1, self.view.ml_models_label)
+        else:
+            actions_layout.addWidget(self.view.ml_models_label)
+
         ml_bar_layout.addWidget(actions_frame)
 
         display_frame = QGroupBox()

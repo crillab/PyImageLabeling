@@ -9,6 +9,8 @@ Two cases, one window:
   not asked again.
 - MODE_MATCH: the model has a card, but some of the labels it names are not
   in the project. Each one is matched to a project label, or created.
+- MODE_EDIT: change which project label each class of a model goes to
+  (Labels… in the Models window). The card is not changed.
 
 For every class the user picks a project label, or "New label" with a name
 and a colour.
@@ -24,6 +26,7 @@ from PyQt6.QtWidgets import (
 
 MODE_WRITE = "write"
 MODE_MATCH = "match"
+MODE_EDIT = "edit"
 
 NEW_LABEL = "new"
 PROJECT_LABEL = "label"
@@ -117,12 +120,17 @@ class ModelCardDialog(QDialog):
                 "trained in.<br>Tell which label each class predicts. The "
                 "answers are saved next to the model "
                 f"(<i>{name}.json</i>), and are not asked again.")
-        else:
+        elif mode == MODE_MATCH:
             self.setWindowTitle("Labels of the model")
             intro = (
                 f"<b>{name}</b> predicts labels that this project does not "
                 "have (no label with the same name).<br>Choose the project "
                 "label each of them goes to, or create it.")
+        else:
+            self.setWindowTitle("Labels of the model")
+            intro = (
+                f"Which label of this project does each class of "
+                f"<b>{name}</b> paint?")
 
         layout = QVBoxLayout(self)
         intro_label = QLabel(intro)
@@ -161,14 +169,18 @@ class ModelCardDialog(QDialog):
 
         self.buttons = QDialogButtonBox()
         self.ok_button = self.buttons.addButton(
-            "Save Card" if mode == MODE_WRITE else "Use These Labels",
+            {MODE_WRITE: "Save Card", MODE_MATCH: "Use These Labels",
+             MODE_EDIT: "Apply"}[mode],
             QDialogButtonBox.ButtonRole.AcceptRole)
         self.later_button = self.buttons.addButton(
-            "Later" if mode == MODE_WRITE else "Use the Label Numbers",
+            {MODE_WRITE: "Later", MODE_MATCH: "Use the Label Numbers",
+             MODE_EDIT: "Cancel"}[mode],
             QDialogButtonBox.ButtonRole.RejectRole)
-        self.later_button.setToolTip(
-            "Load the model as it is: each class goes to the project label "
-            "with the number it had when trained, whatever its name.")
+        if mode != MODE_EDIT:
+            self.later_button.setToolTip(
+                "Use the model as it is: each class goes to the project "
+                "label with the number it had when trained, whatever its "
+                "name.")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)

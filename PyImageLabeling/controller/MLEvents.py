@@ -118,28 +118,64 @@ class MLEvents(Events):
                 f"Failed to train model:\n{str(e)}\n\nCheck console for details."
             )
     
-    def ml_predict_current(self):
-        """
-        Generate predictions for current image
-        """
-        info = self.model.ml_model_info()
-        if not info["trained"]:
+    def ml_predict_current(self, ask=True):
+        """Predict on the current image with every active model of the
+        list whose image filter accepts it; their predictions are merged
+        (a pixel predicted by any of them is kept).
+
+        When every checked model (two or more) accepts the image, no filter
+        told them apart: the user picks the ones to use (ask=False, for a
+        new confidence, keeps the last choice on this image)."""
+        from PyImageLabeling.model.ML.ModelList import ModelLoadError
+        lst = self.ml_model_list
+        # a live model outside the list (set up by code): used as before
+        live_only = not lst.entries and self.model.ml_model_info()["trained"]
+        if not lst.entries and not live_only:
             QMessageBox.information(
-                self.view, "Model Not Trained",
+                self.view, "No Model",
                 "No model available.\n\n"
-                "Either train one (ML > Train Model) or load one you saved "
-                "earlier (ML > Load Model)."
-            )
+                "Train one (Train Model) or add one you saved earlier "
+                "(Models…).")
             return
-        
+
         current_image_item = self.model.get_current_image_item()
         if current_image_item is None:
             return
-        
         current_image_path = current_image_item.path_image
         if not current_image_path:
             return
-        
+
+        entries = [None] if live_only else lst.active_for(current_image_path)
+        if not entries:
+            QMessageBox.information(
+                self.view, "No Active Model",
+                "No active model predicts on this image: check the models "
+                "and their image filters in Models….")
+            return
+        if not live_only and len(entries) > 1 and \
+                len(entries) == sum(1 for e in lst.entries if e.active):
+            last_path, last = getattr(self, "_ml_models_chosen", (None, []))
+            if not ask and last_path == current_image_path:
+                entries = [e for e in entries if e in last] or entries
+            else:
+                from PyImageLabeling.controller.settings.ModelsDialog import (
+                    ChooseModelsDialog)
+                entries = ChooseModelsDialog.ask(
+                    self.view, entries, self._ml_entry_labels,
+                    os.path.basename(current_image_path))
+                if not entries:
+                    return
+            self._ml_models_chosen = (current_image_path, list(entries))
+
+        # labels left to match (the project's labels changed since)
+        asked = False
+        for entry in entries:
+            if entry is not None and entry.mapping is None:
+                entry.mapping = self.ml_models_resolve_labels(entry)
+                asked = True
+        if asked:
+            self.ml_models_changed()
+
         # clear old predictions FIRST (a prediction that finds nothing must
         # not leave the previous one to Accept)
         self.model.ml_forget_predictions()
@@ -147,76 +183,102 @@ class MLEvents(Events):
         if hasattr(self.model, 'ml_segmentation_pixmap'):
             self.model.ml_segmentation_pixmap = None
         self.model.ml_predictions_image = current_image_path
-        
+
         confidence = self.view.ml_confidence_slider.value() / 100.0
         self.view.statusBar().showMessage(
             f"Generating predictions (confidence: {confidence:.2f})...")
-        
-        # Check capabilities. This has to come from the predictor: asking the
-        # net ("model.model") said False for a DINO probe, which trains no
-        # net at all, and asking the predictor for "enable_segmentation" was
-        # always False because the attribute lives on the net.
-        has_segmentation = info["can_segment"]
-        has_detection    = info["can_detect"]
 
-        # a large image takes a few seconds (one tile after another)
+        # a large image takes a few seconds (one tile after another), a
+        # model not in memory a few more to load: a progress window, which
+        # can cancel
         from PyQt6.QtWidgets import QApplication
+        from PyImageLabeling.model.ML.MLPredictor import PredictionCancelled
+        predictions, segmentation = [], {}
+        used, failed = [], []
+        progress = _PredictionProgress(self.view, len(entries))
+        self.model.ml_progress = progress.tiles
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            predictions, segmentation = self._ml_run_predictions(
-                current_image_path, confidence, has_detection,
-                has_segmentation)
+            for i, entry in enumerate(entries):
+                name = (entry.name if entry is not None else
+                        self._ml_model_badge(self.model.ml_model_info(),
+                                             short=True))
+                loading = entry is not None and entry.state is None
+                progress.start_model(i, name, loading)
+                try:
+                    if entry is not None:
+                        lst.activate(entry)
+                except ModelLoadError as e:
+                    failed.append(str(e))
+                    continue
+                progress.start_model(i, name, False)
+                # capabilities come from the predictor: asking the net said
+                # False for a DINO probe, which trains no net at all
+                info = self.model.ml_model_info()
+                boxes, seg = self._ml_compute_predictions(
+                    current_image_path, confidence, info["can_detect"],
+                    info["can_segment"])
+                predictions.extend(boxes)
+                for label_id, mask in (seg or {}).items():
+                    if label_id in segmentation:
+                        segmentation[label_id] = np.maximum(
+                            segmentation[label_id], mask)
+                    else:
+                        segmentation[label_id] = mask
+                used.append(name)
+        except PredictionCancelled:
+            self.model.ml_predictions_image = None
+            self.view.statusBar().showMessage("Prediction cancelled")
+            return
         finally:
+            self.model.ml_progress = None
+            progress.close()
             QApplication.restoreOverrideCursor()
+            self.ml_models_refresh_panel()
 
-        # Update status bar
+        if predictions:
+            self.ml_predictions_current = predictions
+            self.model.ml_visualize_predictions(predictions)
+        has_seg = any(np.any(mask > 0) for mask in segmentation.values())
+        if has_seg:
+            self.model.ml_visualize_segmentation(segmentation)
+
         parts = []
         if predictions:
             parts.append(f"{len(predictions)} boxes")
-        if segmentation is not None and any(
-                np.any(mask > 0) for mask in segmentation.values()):
+        if has_seg:
             parts.append("segmentation")
-        
+        where = ", ".join(used) or "no model"
         if parts:
-            where = self._ml_model_badge(info, short=True)
-            self.view.statusBar().showMessage(
-                f"Generated {' + '.join(parts)} "
-                f"[{where}] (confidence: {confidence:.2f})")
+            message = (f"Generated {' + '.join(parts)} [{where}] "
+                       f"(confidence: {confidence:.2f})")
         else:
-            self.view.statusBar().showMessage(
-                f"No predictions found from {self._ml_model_badge(info, short=True)} "
-                f"(confidence: {confidence:.2f})")
-    
-    def _ml_run_predictions(self, current_image_path, confidence,
-                            has_detection, has_segmentation):
-        """Predict and draw boxes and/or segmentation on the current image.
-        Returns (boxes, segmentation)."""
+            message = (f"No predictions found from {where} "
+                       f"(confidence: {confidence:.2f})")
+        if failed:
+            message += " — not used: " + "; ".join(failed)
+        self.view.statusBar().showMessage(message)
+
+    def _ml_compute_predictions(self, current_image_path, confidence,
+                                has_detection, has_segmentation):
+        """Boxes and segmentation of the live model on an image, not drawn.
+        Returns (boxes, {label id: mask})."""
         predictions  = []
         segmentation = None
 
-        # Try detection prediction
         if has_detection:
             try:
-                predictions = self.ml_predictor_start(current_image_path, confidence)
-                if predictions:
-                    self.ml_predictions_current = predictions
-                    self.model.ml_visualize_predictions(predictions)
-                    log.info(f"Detection: {len(predictions)} boxes")
-                else:
-                    ml_log("No predictions after thresholding")
+                predictions = self.ml_predictor_start(
+                    current_image_path, confidence) or []
+                log.info(f"Detection: {len(predictions)} boxes")
             except Exception as e:
                 ml_log(f"Detection prediction failed: {e}")
                 import traceback; traceback.print_exc()
 
-        # Try segmentation prediction
         if has_segmentation:
             try:
                 segmentation = self.model.predict_segmentation(
                     current_image_path, confidence)
-                if segmentation is not None and any(
-                        np.any(mask > 0) for mask in segmentation.values()):
-                    self.model.ml_visualize_segmentation(segmentation)
-                    log.info("Segmentation: displayed on screen")
             except Exception as e:
                 ml_log(f"Segmentation prediction failed: {e}")
                 import traceback; traceback.print_exc()
@@ -298,7 +360,7 @@ class MLEvents(Events):
                 should_refresh = True
             if should_refresh:
                 ml_log(f"Refreshing predictions with new confidence: {confidence:.2f}")
-                self.ml_predict_current()
+                self.ml_predict_current(ask=False)
     
     def _ml_model_badge(self, info, short=False):
         """One line saying which model is predicting and where it came from."""
@@ -326,13 +388,33 @@ class MLEvents(Events):
         info = self.model.ml_model_info()
         label = self.view.ml_status_label
 
+        lst = getattr(self, "_ml_model_list", None)
+        active = [e for e in lst.entries if e.active] if lst else []
+        if len(active) > 1 or (active and not info["trained"]):
+            # several models, or one not read from its file yet
+            names = self.model._label_name_or_number
+            label.setText(f"ML: {len(active)} model"
+                          f"{'s' if len(active) > 1 else ''} active ✓")
+            label.setStyleSheet("color: green;")
+            label.setToolTip(
+                "Predict Current uses every active model (Models…, ML "
+                "panel):\n\n" + "\n".join(
+                    f"• {e.name}"
+                    + (" (not saved)" if e.unsaved else "")
+                    + (f" → {', '.join(names(l) for l in e.label_ids())}"
+                       if e.mapping else "")
+                    + (f"  [images: {e.filter}]" if e.filter else "")
+                    for e in active))
+            self._ml_show_stats()
+            return
+
         if not info["trained"]:
             label.setText("ML: no model")
             label.setStyleSheet("color: gray;")
             label.setToolTip(
                 "No model available.\n\n"
                 "Train one with ML > Train Model, or load one you saved "
-                "earlier with ML > Load Model."
+                "earlier with Models… (ML panel)."
             )
             self._ml_show_stats()
             return
@@ -363,7 +445,7 @@ class MLEvents(Events):
                 f"{info['kind']}\n\n"
                 "This model is not on disk: closing PyImageLabeling loses it, "
                 "and starting another training discards it.\n"
-                "Use ML > Save Trained Model to keep it."
+                "Save it in Models… (ML panel) to keep it."
             )
 
         if info.get("labels"):
@@ -493,6 +575,11 @@ class MLEvents(Events):
             self.model.ml_annotation_counts()
 
         model_status = self._ml_model_badge(self.model.ml_model_info())
+        lst = getattr(self, "_ml_model_list", None)
+        if lst is not None and lst.entries:
+            active = sum(1 for e in lst.entries if e.active)
+            model_status = (f"{active} active of {len(lst.entries)} "
+                            "(Models…)")
 
         self.view.ml_stats_label.setText(
             f"Annotated Images: {annotated_images}\n"
@@ -628,62 +715,193 @@ class MLEvents(Events):
                      f"{len(self._ml_selected_image_paths)} images selected for training.")
 
     # ------------------------------------------------------------------
-    # Labels of a loaded model (model card)
+    # Models of the project (ModelList, ModelsDialog, model cards)
     # ------------------------------------------------------------------
 
-    def ml_resolve_model_labels(self, parent=None):
-        """Point each class of the model just loaded at a project label.
+    @property
+    def ml_model_list(self):
+        from PyImageLabeling.model.ML.ModelList import ModelList
+        lst = getattr(self, "_ml_model_list", None)
+        if lst is None or lst.predictor is not self.model:
+            lst = ModelList(self.model)
+            self._ml_model_list = lst
+        return lst
 
-        With a card, the labels are matched by name; only those the project
-        lacks are asked. Without a card, the user is asked what each class
-        predicts and the answers are written as the model's card.
-        Returns "matched", "asked", "by_number" or None (nothing to do).
+    def ml_open_models(self):
+        """ML panel > Models…: the window listing the models."""
+        self.all_events(self.ml_open_models.__name__)
+        from PyImageLabeling.controller.settings.ModelsDialog import \
+            ModelsDialog
+        ModelsDialog(self.view, self).exec()
+        self.ml_models_changed()
+
+    def _ml_label_names(self):
+        return {lid: item.get_name()
+                for lid, item in self.model.label_items.items()}
+
+    def ml_models_changed(self):
+        """The list changed: write models.json, refresh the panel."""
+        try:
+            self.ml_model_list.write(self.model.project_directory(),
+                                     self._ml_label_names())
+        except OSError as e:
+            log.warning(f"models.json not written: {e}")
+        self.ml_models_refresh_panel()
+
+    def ml_models_refresh_panel(self):
+        label = getattr(self.view, "ml_models_label", None)
+        lst = self.ml_model_list
+        if label is not None:
+            active = [e.name for e in lst.entries if e.active]
+            if not lst.entries:
+                text = "No model: train one, or add one in Models…"
+            elif not active:
+                text = f"{len(lst.entries)} model(s), none active"
+            else:
+                text = "Active: " + ", ".join(active)
+            label.setText(text)
+            label.setToolTip("\n".join(
+                f"{'☑' if e.active else '☐'} {e.name}"
+                + (f"  [images: {e.filter}]" if e.filter else "")
+                for e in lst.entries))
+        try:
+            self.ml_update_status()
+        except Exception:
+            pass
+
+    def ml_models_project_opened(self):
+        """Another project is open: its models replace the list (a trained
+        model not saved yet stays)."""
+        lst = self.ml_model_list
+        lst.clear(keep_unsaved=True)
+        problems = lst.read(self.model.project_directory(),
+                            self._ml_label_names())
+        if problems:
+            self._ml_status_message(
+                f"{len(problems)} model(s) of models.json could not be "
+                "read (moved or deleted?)")
+        self.ml_models_refresh_panel()
+
+    def ml_models_trained(self):
+        """End of a training: the new model joins the list."""
+        self.ml_model_list.set_trained()
+        self.ml_models_refresh_panel()
+
+    def ml_models_add(self, parent=None):
+        """Add model files to the list. Returns the entries added."""
+        from PyQt6.QtWidgets import QFileDialog, QApplication
+        from PyImageLabeling.model.ML import ModelCard
+        from PyImageLabeling.model.ML.ModelList import (
+            ModelEntry, peek_model_file, MODELS_FOLDER)
+        from PyImageLabeling.model.ML.MLPredictor import LOADABLE_BACKBONES
+        parent = parent if parent is not None else self.view
+        if not self.model.label_items and not self.model.file_paths:
+            QMessageBox.information(
+                parent, "No project open",
+                "Open a project first: the models predict its labels.")
+            return []
+        start = os.path.join(self.model.project_directory(), MODELS_FOLDER)
+        if not os.path.isdir(start):
+            start = self.model.project_directory()
+        paths, _ = QFileDialog.getOpenFileNames(
+            parent, "Add Models (Ctrl+click or Shift+click to select several)",
+            start, "PyTorch Model (*.pth);;All Files (*)")
+        added, refused = [], []
+        for path in paths:
+            if self.ml_model_list.find(path) is not None:
+                continue
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                info = peek_model_file(path)
+            except Exception as e:
+                QApplication.restoreOverrideCursor()
+                refused.append(f"{os.path.basename(path)}: could not be read "
+                               f"as a model ({e})")
+                continue
+            QApplication.restoreOverrideCursor()
+            backbone = info.get("backbone")
+            if not info["probe"] and backbone and backbone not in LOADABLE_BACKBONES:
+                refused.append(f"{os.path.basename(path)}: uses the backbone "
+                               f"'{backbone}', which this version of "
+                               "PyImageLabeling does not have")
+                continue
+            entry = ModelEntry(path)
+            entry.info = info
+            entry.classes = ModelCard.model_classes(info["class_to_label_id"])
+            if not entry.classes:
+                refused.append(f"{os.path.basename(path)}: predicts no label")
+                continue
+            entry.card = ModelCard.read_card(path, info["class_to_label_id"])
+            # the images the model is meant for, as its card says
+            entry.filter = ModelCard.card_filter(entry.card)
+            entry.mapping = self.ml_models_resolve_labels(entry, parent)
+            self.ml_model_list.add(entry)
+            added.append(entry)
+        if added:
+            self.ml_models_changed()
+        if refused:
+            title = ("Model not added" if len(refused) == 1
+                     else f"{len(refused)} models not added")
+            QMessageBox.warning(parent, title, "\n\n".join(refused))
+        return added
+
+    def ml_models_resolve_labels(self, entry, parent=None, ask_all=False):
+        """{class: project label id} of a model.
+
+        With a card, labels are matched by name and only the missing ones
+        are asked. Without a card, the user is asked what each class
+        predicts and the answers are written as the model's card. ask_all
+        asks for every class (Labels… button), preset to the current
+        mapping. Cancelling falls back on the label numbers.
         """
         from PyImageLabeling.model.ML import ModelCard
+        from PyImageLabeling.model.ML.ModelList import peek_summary
         from PyImageLabeling.controller.settings.ModelCardDialog import (
-            ModelCardDialog, MODE_WRITE, MODE_MATCH, NEW_LABEL,
+            ModelCardDialog, MODE_WRITE, MODE_MATCH, MODE_EDIT, NEW_LABEL,
         )
-        model = self.model
-        classes = model.ml_model_classes()        # [(class, trained id)]
-        if not classes:
-            return None
-        project = {lid: item.get_name()
-                   for lid, item in model.label_items.items()}
-        card = model.ml_model_card()
-        path = model.ml_model_info().get("path")
+        project = self._ml_label_names()
+        classes = entry.classes
+        card = entry.card
+        by_class = {int(e["class"]): e for e in (card or {}).get("labels", [])}
 
         if card is not None:
-            by_class = {int(e["class"]): e for e in card["labels"]}
             matches = ModelCard.match_labels(card["labels"], project)
-            if all(lid is not None for lid in matches.values()):
-                model.ml_apply_label_mapping(matches)
-                return "matched"
-            mode = MODE_MATCH
-            rows = []
-            for cls, _ in classes:
-                entry = by_class[cls]
-                rows.append((cls, f"'{entry['name']}'",
-                             matches.get(cls), entry["name"],
-                             entry.get("color")
-                             and self._ml_qcolor(entry["color"])))
+            if not ask_all and all(l is not None for l in matches.values()):
+                return matches
         else:
-            mode = MODE_WRITE
-            guess = ModelCard.guess_by_number(classes, project)
-            rows = [(cls, f"Label {lid} when trained",
-                     guess[cls], "", None) for cls, lid in classes]
+            matches = ModelCard.guess_by_number(classes, project)
+        if ask_all and entry.mapping:
+            matches = {c: (l if l in project else None)
+                       for c, l in entry.mapping.items()}
 
+        rows = []
+        for cls, lid in classes:
+            named = by_class.get(cls)
+            if named is not None:
+                caption = f"'{named['name']}'"
+                new_name, new_color = named["name"], \
+                    self._ml_qcolor(named.get("color") or ())
+            else:
+                caption = f"Label {lid} when trained"
+                new_name, new_color = "", None
+            rows.append((cls, caption, matches.get(cls), new_name, new_color))
+
+        mode = MODE_EDIT if ask_all else (
+            MODE_MATCH if card is not None else MODE_WRITE)
         dialog = ModelCardDialog(
-            parent if parent is not None else self.view, mode, path,
-            self._ml_model_summary(), rows, project)
+            parent if parent is not None else self.view, mode,
+            entry.path or entry.name, self._ml_entry_summary(entry), rows,
+            project)
         if not dialog.exec():
+            if ask_all and entry.mapping:
+                return entry.mapping
             # as before cards: each class goes to the label with its number
             missing = [lid for _, lid in classes if lid not in project]
             if missing:
                 self._ml_status_message(
-                    "Model loaded without matching its labels: "
-                    f"label(s) {', '.join(map(str, missing))} are not in "
-                    "this project, their predictions are dropped.")
-            return "by_number"
+                    f"{entry.name}: label(s) {', '.join(map(str, missing))} "
+                    "are not in this project, their predictions are dropped.")
+            return {c: l for c, l in classes}
 
         trained_ids = dict(classes)
         mapping, card_labels = {}, []
@@ -695,27 +913,137 @@ class MLEvents(Events):
             else:
                 lid = choice[1]
             mapping[cls] = lid
-            item = model.label_items.get(lid)
+            item = self.model.label_items.get(lid)
             card_labels.append({
                 "class": cls, "label_id": trained_ids[cls],
                 "name": project[lid],
                 "color": item.get_color() if item else None})
-        model.ml_apply_label_mapping(mapping)
 
-        if mode == MODE_WRITE and path:
+        if mode == MODE_WRITE and entry.path:
             new_card = ModelCard.build_card(
                 card_labels, notes=dialog.notes(),
-                training=ModelCard.training_summary(model))
+                training=peek_summary(entry.info),
+                image_filter=entry.filter)
             new_card["written_by"] = "user, for a model without card"
             try:
-                ModelCard.write_card(path, new_card)
-                model.ml_set_model_card(new_card)
+                ModelCard.write_card(entry.path, new_card)
+                entry.card = new_card
             except OSError as e:
                 QMessageBox.warning(
                     self.view, "Model card not saved",
                     "The labels are used for now, but the card could not be "
                     f"written next to the model:\n{e}")
-        return "asked"
+        return mapping
+
+    def ml_models_set_labels(self, entry, mapping):
+        """New mapping for an entry: applied to its state if in memory."""
+        entry.mapping = dict(mapping)
+        if entry.state is not None:
+            lst = self.ml_model_list
+            lst.activate(entry)
+            self.model.ml_apply_label_mapping(mapping)
+            entry.state = self.model.ml_capture_model_state()
+
+    def ml_models_save(self, entry, parent=None):
+        """Save a model trained in this session (one Save dialog)."""
+        from PyQt6.QtWidgets import QFileDialog
+        from PyImageLabeling.model.ML.ModelList import MODELS_FOLDER
+        parent = parent if parent is not None else self.view
+        lst = self.ml_model_list
+        if entry.state is None:
+            return None
+        project = self.model.project_directory()
+        folder = os.path.join(project, MODELS_FOLDER) if project else ""
+        names = [self.model._label_name_or_number(l)
+                 for l in entry.label_ids()]
+        backbone = str(entry.info.get("backbone") or "model")
+        suggested = "_".join(["-".join(n.split()) for n in names[:3]]
+                             + [backbone.replace("/", "-")]) or "model"
+        path, _ = QFileDialog.getSaveFileName(
+            parent, "Save Model",
+            os.path.join(folder or "", suggested + ".pth"),
+            "PyTorch Model (*.pth)")
+        if not path:
+            return None
+        if not path.endswith(".pth"):
+            path += ".pth"
+        directory = os.path.dirname(path)
+        os.makedirs(directory, exist_ok=True)
+        lst.activate(entry)
+        name = os.path.splitext(os.path.basename(path))[0]
+        result = self.model.save_model_file(directory, name)
+        lst.mark_saved(entry, result["path"])
+        if entry.filter and not result.get("card_error"):
+            self.ml_models_set_filter(entry, entry.filter)
+        self.ml_models_changed()
+        if result.get("card_error"):
+            QMessageBox.warning(
+                parent, "Saved without its card",
+                "The model is saved, but its card (the names of its labels) "
+                f"could not be written next to it:\n{result['card_error']}")
+        return result["path"]
+
+    def _ml_entry_labels(self, entry):
+        """The project labels a model of the list paints, as a text."""
+        if not entry.mapping:
+            return "labels asked before use"
+        return ", ".join(self.model._label_name_or_number(l)
+                         for l in entry.label_ids())
+
+    def ml_models_set_filter(self, entry, text):
+        """Images filter of a model (Images column), kept in the project
+        (models.json) and in the model's card, so that the model brings it
+        to another project."""
+        from PyImageLabeling.model.ML import ModelCard
+        entry.filter = (text or "").strip()
+        if entry.card is not None and entry.path and not entry.unsaved \
+                and ModelCard.card_filter(entry.card) != entry.filter:
+            card = dict(entry.card, image_filter=entry.filter)
+            try:
+                ModelCard.write_card(entry.path, card)
+                entry.card = card
+                if self.ml_model_list.current is entry:
+                    self.model.ml_set_model_card(card)
+            except OSError as e:
+                log.warning(f"Image filter not written in the card of "
+                            f"{entry.name}: {e}")
+        self.ml_models_changed()
+
+    def ml_models_details(self, entry):
+        """Text describing a model, for the Details… button."""
+        from PyImageLabeling.model.ML import ModelCard
+        names = [self.model._label_name_or_number(l)
+                 for l in entry.label_ids()]
+        lines = [f"<b>{entry.name}</b>",
+                 entry.path or "trained in this session, not saved",
+                 "",
+                 "<b>Predicts:</b> " + (", ".join(names) or "?")]
+        card = entry.card
+        if card:
+            lines.append("<b>Card:</b> " + ", ".join(
+                e["name"] + (f" (validation IoU {e['validation_iou']:.2f})"
+                             if e.get("validation_iou") is not None else "")
+                for e in card["labels"]))
+            if card.get("notes"):
+                lines.append("<b>Notes:</b> " + card["notes"])
+            if ModelCard.card_filter(card):
+                lines.append("<b>Images:</b> names containing "
+                             + ModelCard.card_filter(card))
+        else:
+            lines.append("<b>Card:</b> none (labels matched by number)")
+        info = card.get("training") if card else None
+        info = info or entry.info or {}
+        for key in ("backbone", "decoder", "mode", "tiles", "image_size",
+                    "validation_miou"):
+            if info.get(key) is not None:
+                lines.append(f"<b>{key.replace('_', ' ').capitalize()}:</b> "
+                             f"{info[key]}")
+        if entry.filter:
+            lines.append(f"<b>Images:</b> {entry.filter}")
+        lines.append("<b>In memory:</b> " + ("yes" if entry.loaded else "no"))
+        if entry.error:
+            lines.append(f"<b>Problem:</b> {entry.error}")
+        return "<br>".join(lines)
 
     @staticmethod
     def _ml_qcolor(rgb):
@@ -725,19 +1053,17 @@ class MLEvents(Events):
         except (TypeError, ValueError):
             return None
 
-    def _ml_model_summary(self):
-        """One line on the live model, for the card dialog."""
-        from PyImageLabeling.model.ML import ModelCard
-        info = self.model.ml_model_info()
-        summary = ModelCard.training_summary(self.model)
-        parts = [info.get("kind") or "model"]
-        tiles = summary.get("tiles")
+    @staticmethod
+    def _ml_entry_summary(entry):
+        info = entry.info or {}
+        parts = [str(info.get("backbone") or "model")]
+        if info.get("decoder"):
+            parts.append(f"{info['decoder']} decoder")
+        tiles = info.get("tiles")
         if tiles:
             parts.append(f"tiles {tiles.get('tile_size')} px")
-        n = len(self.model.ml_model_classes())
-        parts.append(f"{n} class{'es' if n > 1 else ''} + background")
-        if "validation_miou" in summary:
-            parts.append(f"validation mIoU {summary['validation_miou']:.2f}")
+        n = len(entry.classes)
+        parts.append(f"{n} label{'s' if n > 1 else ''} + background")
         return " · ".join(parts)
 
     def _ml_status_message(self, text):
@@ -745,3 +1071,55 @@ class MLEvents(Events):
             self.view.statusBar().showMessage(text, 10000)
         except (AttributeError, RuntimeError):
             pass
+
+
+class _PredictionProgress:
+    """Progress window of a prediction: one step per model, split in tiles
+    as they are done. Its Cancel button raises PredictionCancelled at the
+    next tile (or once the loading of a model ends)."""
+
+    STEP = 1000
+
+    def __init__(self, parent, models):
+        self.models = max(1, models)
+        self.index, self.name = 0, ""
+        self.dialog = QProgressDialog("Preparing…", "Cancel", 0,
+                                      self.models * self.STEP, parent)
+        self.dialog.setWindowTitle("Predicting")
+        self.dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        self.dialog.setMinimumDuration(0)
+        self.dialog.setMinimumWidth(420)
+        self.dialog.setAutoClose(False)
+        self.dialog.setAutoReset(False)
+        self.dialog.setValue(0)
+
+    def _prefix(self):
+        if self.models > 1:
+            return f"Model {self.index + 1} of {self.models}: {self.name}"
+        return self.name
+
+    def _refresh(self):
+        from PyQt6.QtWidgets import QApplication
+        from PyImageLabeling.model.ML.MLPredictor import PredictionCancelled
+        QApplication.processEvents()
+        if self.dialog.wasCanceled():
+            raise PredictionCancelled()
+
+    def start_model(self, index, name, loading):
+        self.index, self.name = index, name
+        what = "Loading the model…" if loading else "Reading the image…"
+        self.dialog.setLabelText(f"{self._prefix()}\n{what}")
+        self.dialog.setValue(index * self.STEP)
+        self._refresh()
+
+    def tiles(self, done, total):
+        """ml_progress callback of the predictor."""
+        total = max(1, total)
+        self.dialog.setLabelText(f"{self._prefix()}\nTile {done} of {total}")
+        self.dialog.setValue(self.index * self.STEP
+                             + int(self.STEP * done / total))
+        self._refresh()
+
+    def close(self):
+        self.dialog.close()
+        self.dialog.deleteLater()

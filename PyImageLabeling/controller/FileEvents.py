@@ -21,6 +21,8 @@ class FileEvents(Events):
         self.all_events(self.load.__name__)
         self.model.load()
         self._enable_project_buttons()
+        # the models of this project (models.json)
+        self.ml_models_project_opened()
         # the Statistics panel was only refreshed by the labeling tools: it
         # kept the counts of the previous project (0 at startup)
         self.ml_update_stats(immediate=True)
@@ -30,6 +32,7 @@ class FileEvents(Events):
         self.all_events(self.new_project.__name__)
         if self.model.new_project():
             self._enable_project_buttons()
+            self.ml_models_project_opened()
         self.ml_update_stats(immediate=True)
 
     def _enable_project_buttons(self):

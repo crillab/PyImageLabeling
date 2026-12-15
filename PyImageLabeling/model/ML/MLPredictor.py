@@ -161,6 +161,9 @@ BACKBONE_REGISTRY = {
 }
 
 BACKBONE_NAMES = list(BACKBONE_REGISTRY.keys()) + DinoBackbone.DINOV2_NAMES
+# what a model file may use: those of a training, and encoders that are
+# only loaded (DinoBackbone.HISTOLOGY_BACKBONES)
+LOADABLE_BACKBONES = BACKBONE_NAMES + DinoBackbone.LOAD_ONLY_NAMES
 DEFAULT_BACKBONE = "ResNet18"
  
  
@@ -481,6 +484,11 @@ def backbone_linear_inputs(ext, x):
 # ---------------------------------------------------------------------------
 # Background training thread
 # ---------------------------------------------------------------------------
+
+class PredictionCancelled(BaseException):
+    """Raised by the progress callback of a prediction the user cancelled
+    (a BaseException for the same reason as TrainingCancelled)."""
+
 
 class TrainingCancelled(BaseException):
     """Raised in the training thread once the user has cancelled. A
@@ -2377,8 +2385,8 @@ class MLPredictor(Base):
             mean = torch.from_numpy(IMAGENET_MEAN).to(self.device)
             std  = torch.from_numpy(IMAGENET_STD).to(self.device)
             x = (x - mean.view(1, 3, 1, 1)) / std.view(1, 3, 1, 1)
-            _, _, _, seg = self.model(x)
-            return seg
+            _, _, _, seg = self.model(self._net_input(x))
+            return seg.float() if seg is not None else seg
         except torch.cuda.OutOfMemoryError:
             if len(tiles) <= 1:
                 raise
@@ -2397,6 +2405,14 @@ class MLPredictor(Base):
             yield (np.stack([Tiling.crop(image, y0, x0, tile, fill)
                              for y0, x0, _, _ in batch]), batch)
 
+    def _prediction_progress(self, done, total):
+        """Tell the progress callback (ml_progress, set by the controller
+        around a prediction) how many tiles are done; it may raise
+        PredictionCancelled."""
+        callback = getattr(self, "ml_progress", None)
+        if callback is not None:
+            callback(done, total)
+
     @torch.no_grad()
     def _predict_seg_tiled(self, image_rgb):
         """(classes, confidences) of a whole image, at its size, by a
@@ -2408,8 +2424,12 @@ class MLPredictor(Base):
         seg_cls  = np.zeros((h, w), dtype=np.uint8)
         seg_conf = np.zeros((h, w), dtype=np.float32)
         grid = Tiling.tile_grid(h, w, t["tile_size"], t["overlap"])
+        done = 0
+        self._prediction_progress(0, len(grid))
         for tiles, batch in self._tile_batches(image, grid):
             probs = torch.softmax(self._seg_logits(tiles), dim=1)
+            done += len(batch)
+            self._prediction_progress(done, len(grid))
             conf, cls = torch.max(probs, dim=1)
             conf = conf.cpu().numpy()
             cls  = cls.to(torch.uint8).cpu().numpy()
@@ -2597,6 +2617,12 @@ class MLPredictor(Base):
         self._model_path   = None
         self._model_card   = None
         try:
+            # the new model joins the model list (it replaces the previous
+            # unsaved one)
+            self.controller.ml_models_trained()
+        except Exception:
+            log.exception("Could not add the trained model to the list")
+        try:
             self.controller.ml_update_status()
         except Exception:
             pass
@@ -2737,9 +2763,10 @@ class MLPredictor(Base):
         tensor = (torch.from_numpy(img_n)
                   .permute(2,0,1).float().unsqueeze(0).to(self.device))
 
-        _, _, _, seg_pred = self.model(tensor)
+        _, _, _, seg_pred = self.model(self._net_input(tensor))
         if seg_pred is None:
             return None, None
+        seg_pred = seg_pred.float()
 
         seg_probs  = torch.softmax(seg_pred, dim=1)
         seg_cls    = torch.argmax(seg_probs, dim=1).squeeze(0).cpu().numpy()
@@ -3197,6 +3224,7 @@ class MLPredictor(Base):
         return {"path": path, "card_error": card_error}
 
     def load_model_file(self, file_path):
+        self.ml_load_error = None
         if not os.path.exists(file_path):
             log.error(f"Model file not found: {file_path}")
             return False
@@ -3206,7 +3234,9 @@ class MLPredictor(Base):
             # path. The checkpoints we write are plain dicts (tensors,
             # numbers, strings, lists, dicts), so this stays compatible
             # while pinning the safe default on torch < 2.6 too.
-            ck = torch.load(file_path, map_location=self.device,
+            # read in RAM: on the GPU the file and the network would both
+            # take room (a large encoder would not fit twice)
+            ck = torch.load(file_path, map_location="cpu",
                             weights_only=True)
 
             # 🔑 Récupérer les paramètres EXACTS du modèle sauvegardé
@@ -3244,10 +3274,11 @@ class MLPredictor(Base):
 
                 # Charger les poids
                 self.model.load_state_dict(ck['model_state_dict'])
+                ck['model_state_dict'] = None
 
                 # Device + eval
-                self.model = self.model.to(self.device)
                 self.model.eval()
+                self._model_to_device(self.model, reduce=True)
 
             # Restaurer les métadonnées
             self.label_id_to_class = ck.get('label_id_to_class', {})
@@ -3269,8 +3300,8 @@ class MLPredictor(Base):
             self._model_origin = "loaded"
             self._model_saved  = True
             self._model_path   = file_path
-            # the labels are matched to the project afterwards
-            # (MLEvents.ml_resolve_model_labels)
+            # the labels are matched to the project by the model list
+            # (ModelList, MLEvents.ml_models_add)
             self._model_card = ModelCard.read_card(
                 file_path, self.ml_class_to_label_id())
 
@@ -3281,6 +3312,11 @@ class MLPredictor(Base):
             log.error(f"❌ Error loading model: {e}")
             import traceback
             traceback.print_exc()
+            self.ml_load_error = str(e)
+            if isinstance(e, MemoryError):
+                # the network stayed in RAM: not a usable live model
+                self.model, self.trained = None, False
+                self._empty_gpu_cache()
             return False
 
     @staticmethod
@@ -3443,6 +3479,84 @@ class MLPredictor(Base):
         self.class_to_label_id = remap(self.class_to_label_id or {})
         self.label_id_to_class = {l: c for c, l
                                   in self.class_to_label_id.items()}
+
+    # Everything that makes up "the live model". The model list (ModelList)
+    # keeps one such state per model, and swaps them in to predict with
+    # several models.
+    _MODEL_STATE = (
+        "model", "probe", "_probe_val_items", "trained",
+        "label_id_to_class", "class_to_label_id", "image_size", "tiling",
+        "confidence_threshold", "nms_threshold", "segmentation_threshold",
+        "training_mode", "val_metrics", "seg_backbone", "_model_origin",
+        "_model_saved", "_model_path", "_model_card", "_det_val_loader",
+        "_seg_val_loader",
+    )
+
+    def ml_capture_model_state(self):
+        """The live model, as a dict ml_restore_model_state takes back."""
+        return {name: getattr(self, name, None) for name in self._MODEL_STATE}
+
+    def ml_restore_model_state(self, state):
+        for name, value in state.items():
+            setattr(self, name, value)
+
+    # a loaded model larger than this share of the GPU predicts in half
+    # precision (bfloat16): a large encoder (1 billion parameters) and the
+    # activations of a tile would not fit in full precision
+    HALF_PRECISION_GPU_SHARE = 0.4
+
+    def _net_input(self, x):
+        """x in the precision of the network."""
+        dtype = next(self.model.parameters()).dtype
+        return x if x.dtype == dtype else x.to(dtype)
+
+    def _reduced_precision(self, net):
+        """Half precision for a network too large for the GPU: bfloat16
+        (the range of float32) if the GPU has it, else float16."""
+        if str(self.device) == "cpu" or not torch.cuda.is_available():
+            return None
+        size = sum(p.numel() * p.element_size() for p in net.parameters())
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        if size <= self.HALF_PRECISION_GPU_SHARE * total:
+            return None
+        return (torch.bfloat16 if torch.cuda.is_bf16_supported()
+                else torch.float16)
+
+    def _model_to_device(self, net, reduce=False):
+        """Move a network to the device; with reduce (a loaded model, which
+        only predicts), in half precision if it is large for the GPU.
+        Raises MemoryError if the GPU has not room for it (the network is
+        then left in RAM)."""
+        dtype = self._reduced_precision(net) if reduce else None
+        if dtype is not None and next(net.parameters()).dtype != dtype:
+            log.info(f"Model large for the GPU: predicting in {dtype}")
+            net.to(dtype)
+        try:
+            net.to(self.device)
+        except torch.cuda.OutOfMemoryError:
+            net.to("cpu")
+            self._empty_gpu_cache()
+            raise MemoryError("not enough GPU memory for this model")
+
+    @staticmethod
+    def _empty_gpu_cache():
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def ml_park_model(self):
+        """Move the live network to RAM: another model is about to predict
+        and the GPU keeps room for one only."""
+        if self.model is not None and str(self.device) != "cpu":
+            self.model.to("cpu")
+            self._empty_gpu_cache()
+
+    def ml_unpark_model(self):
+        """Back on the device. Raises MemoryError (see _model_to_device)."""
+        if self.model is not None:
+            self._model_to_device(
+                self.model, reduce=self._model_origin == "loaded")
 
     def ml_mark_model_saved(self, path):
         """The in-memory model now has a file behind it."""

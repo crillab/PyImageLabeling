@@ -2,7 +2,6 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QMessageBox,
-    QFileDialog,
     QVBoxLayout,
     QHBoxLayout,
     QGroupBox,
@@ -17,8 +16,6 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QWidget,
     QAbstractItemView,
-    QInputDialog,
-    QLineEdit,
     QRadioButton,
     QButtonGroup,
     QTableWidget,
@@ -85,8 +82,6 @@ class MLSetting(QDialog):
         # Load current params
         params = Utils.load_parameters()
         ml_params = params.get("ml", {})
-
-        self.loaded_model_name = ml_params.get("loaded_model_name", None)
 
         self.selected_image_paths = []
 
@@ -470,28 +465,13 @@ class MLSetting(QDialog):
         infer_group.setLayout(infer_layout)
         main_layout.addWidget(infer_group)
 
-        btn_model_row = QHBoxLayout()
-        self.save_model_btn = QPushButton("Save Trained Model")
-        self.load_model_btn = QPushButton("Load Existing Model")
-
-        self._refresh_load_button()
-
-        self.save_model_btn.clicked.connect(self._save_model)
-        self.load_model_btn.clicked.connect(self._load_model)
-
-        btn_model_row.addWidget(self.save_model_btn)
-        btn_model_row.addWidget(self.load_model_btn)
-        btn_model_row.addStretch()
-        main_layout.addLayout(btn_model_row)
-
-        # Which model is actually going to predict. Both a loaded file and a
-        # model trained in this session can be alive at once, so say it here
-        # instead of letting the user guess from the history.
-        self.active_model_label = QLabel()
-        self.active_model_label.setWordWrap(True)
-        self.active_model_label.setStyleSheet("padding: 4px;")
-        main_layout.addWidget(self.active_model_label)
-        self._refresh_active_model_label()
+        # loading and saving models: Models… in the ML panel
+        models_hint = QLabel(
+            "Saved models are loaded, chosen and saved with "
+            "<b>Models…</b> in the ML panel.")
+        models_hint.setWordWrap(True)
+        models_hint.setStyleSheet("color: gray; padding: 4px;")
+        main_layout.addWidget(models_hint)
 
         # Buttons OK/Cancel
         self.buttons = QDialogButtonBox(
@@ -977,142 +957,6 @@ class MLSetting(QDialog):
                 return True
 
         return False
-    
-    def _refresh_load_button(self):
-        """"Loaded: <name>" only when a model loaded from a file is the one
-        in memory now. The name saved in parameters.json is only the last
-        file loaded: no model is loaded when the app starts."""
-        info = (self.model.ml_model_info()
-                if hasattr(self.model, "ml_model_info") else None)
-        if info and info["trained"] and info["origin"] == "loaded" \
-                and info["path"]:
-            name = os.path.splitext(os.path.basename(info["path"]))[0]
-            self.load_model_btn.setText(f"Loaded: {name}")
-        else:
-            self.load_model_btn.setText("Load Existing Model")
-
-    def _refresh_active_model_label(self):
-        """Describe the model that would predict right now."""
-        if not hasattr(self, "active_model_label"):
-            return
-        info = (self.model.ml_model_info()
-                if hasattr(self.model, "ml_model_info") else None)
-        if not info or not info["trained"]:
-            self.active_model_label.setText(
-                "<b>Active model:</b> none — train or load one first.")
-            self.active_model_label.setToolTip("")
-            return
-
-        if info["origin"] == "loaded":
-            state = "loaded from file"
-            detail = info["path"] or ""
-        elif info["saved"]:
-            state = "trained, then saved"
-            detail = info["path"] or ""
-        else:
-            state = ("<b>trained in this session, not saved — in memory "
-                     "only</b>")
-            detail = "Close the app or start another training and it is lost."
-
-        can = []
-        if info["can_detect"]:
-            can.append("boxes")
-        if info["can_segment"]:
-            can.append("segmentation")
-
-        labels = ""
-        if info.get("labels"):
-            labels = "<br>Labels: " + ", ".join(info["labels"])
-            if not info.get("card"):
-                labels += " <i>(no model card)</i>"
-        self.active_model_label.setText(
-            f"<b>Active model:</b> {info['kind']}<br>"
-            f"Source: {state}<br>"
-            f"Predicts: {', '.join(can) if can else 'nothing'}"
-            + labels
-            + (f"<br>{detail}" if detail else "")
-        )
-        self.active_model_label.setToolTip(detail)
-
-    def _save_model(self):
-        if not self.model.trained:
-            QMessageBox.warning(self, "No Model", "Train a model first.")
-            return
-
-        model_name, ok = QInputDialog.getText(
-            self,
-            "Model Name",
-            "Enter a name for your model:",
-            QLineEdit.EchoMode.Normal,
-            "my_model"
-        )
-        
-        if not ok or not model_name.strip():
-            return
-        
-        # Clean the model name (remove invalid characters)
-        model_name = model_name.strip()
-        
-        directory = QFileDialog.getExistingDirectory(
-            self, "Select Folder to Save Model"
-        )
-        if directory:
-            # Pass the model name to the save function
-            # You may need to modify save_model_file to accept the name parameter
-            result = self.model.save_model_file(directory, model_name)
-            # the active model now has a file behind it: refresh both the
-            # dialog and the status bar so it stops saying "not saved"
-            self._refresh_active_model_label()
-            try:
-                self.model.controller.ml_update_status()
-            except Exception:
-                pass
-            if result and result.get("card_error"):
-                QMessageBox.warning(
-                    self, "Saved without its card",
-                    f"Model '{model_name}' saved, but its card (the names "
-                    "of its labels) could not be written next to it:\n"
-                    f"{result['card_error']}")
-            else:
-                QMessageBox.information(self, "Saved", f"Model '{model_name}' saved successfully.")
-
-
-    def _load_model(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Load Model",
-            "",
-            "PyTorch Model (*.pth);;All Files (*)"
-        )
-
-        if file_path:
-            success = self.model.load_model_file(file_path)
-            if success:
-                # which project label each class predicts: by name from the
-                # model card, or asked (and written as its card)
-                try:
-                    self.model.controller.ml_resolve_model_labels(self)
-                except Exception:
-                    log.exception("Could not match the labels of the model")
-                self.loaded_model_name = os.path.splitext(os.path.basename(file_path))[0]
-                self._refresh_load_button()
-                # loading replaces whatever was live, and predictions now come
-                # from this file: say so on screen right away
-                self._refresh_active_model_label()
-                try:
-                    self.model.controller.ml_update_status()
-                except Exception:
-                    pass
-                
-                # Save to parameters
-                data = Utils.load_parameters()
-                if "ml" not in data:
-                    data["ml"] = {}
-                data["ml"]["loaded_model_name"] = self.loaded_model_name
-                Utils.save_parameters(data)
-                QMessageBox.information(self, "Loaded", "Model loaded successfully.")
-            else:
-                QMessageBox.critical(self, "Error", "Failed to load model.")
     
     def _select_all_with_labels(self):
         for row in range(self.image_list.count()):
