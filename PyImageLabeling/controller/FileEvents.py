@@ -58,6 +58,11 @@ class FileEvents(Events):
         self.model.save()
         self.model.save_copy()
 
+    def export_image(self):
+        """File > Export Image: the displayed image with its layers (and
+        the prediction shown) as a picture, nothing accepted."""
+        self.model.export_image()
+
     def confirm_quit(self):
         """True when the window may close: nothing is unsaved, or the user
         saved it (and the save went through) or chose to discard it."""

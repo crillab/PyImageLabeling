@@ -6,6 +6,11 @@ version: the Release workflow refuses to publish a version without one.
 ## Unreleased
 
 ### Added
+- *File > Export Image…* (Ctrl+Shift+E): saves the displayed image at full
+  size, as a PNG or JPEG, with the label layers shown on it and the
+  prediction on screen, without accepting it: nothing is written into the
+  project (an export into the project folder is refused, it would be read
+  as one of its images). JPEG is much faster on very large images.
 - Model cards. A model file only knew its labels by the number they had in the
   project it was trained in: loaded in a project numbered otherwise, its
   predictions landed on the wrong label, or nowhere, without a word. Saving a

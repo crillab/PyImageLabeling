@@ -104,13 +104,18 @@ class Builder:
                   "Import masks from another folder (binary, indexed or RGB) "
                   "as a new label of the open project.",
                   "Ctrl+Shift+L")
+        menu_only("export_image", "Export Image…", controller.export_image,
+                  "Save the displayed image at full size with its visible "
+                  "label layers and the prediction shown (not accepted), "
+                  "as a PNG or JPEG outside the project.",
+                  "Ctrl+Shift+E")
         menu_only("recover_annotations", "Recover Unsaved Annotations…",
                   controller.recover_annotations,
                   "Restore the auto-save snapshot when it holds work the "
                   "project files do not have (after a crash, for instance).")
 
         groups = [["new_project", "load", "add_images", "import_labels"],
-                  ["save", "save_copy"],
+                  ["save", "save_copy", "export_image"],
                   ["next_image", "previous_image"],
                   ["recover_annotations"]]
         # a file_bar entry added to the config later still gets a place
