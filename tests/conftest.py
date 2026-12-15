@@ -37,6 +37,11 @@ def _no_modals(monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "question",
         staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    # Predict Current with every checked model on the image: use them all
+    from PyImageLabeling.controller.settings.ModelsDialog import (
+        ChooseModelsDialog)
+    monkeypatch.setattr(ChooseModelsDialog, "ask",
+                        classmethod(lambda cls, parent, entries, *a: entries))
 
 
 @pytest.fixture(autouse=True)
@@ -152,6 +157,7 @@ def reset_app(controller, view, model):
     model._seg_val_loader = None
     model.label_id_to_class = {}
     model.class_to_label_id = {}
+    model._model_card = None
     model.tiling = None
     model._seg_val_sources = None
     model.tiling_mode = "off"
@@ -163,6 +169,8 @@ def reset_app(controller, view, model):
     model.other_labels_as_background = True
     controller._al_ranking = None
     controller._al_pos = -1
+    if hasattr(controller, "ml_review_end"):
+        controller.ml_review_end()
     try:
         view.file_bar_list.clear()
     except Exception:

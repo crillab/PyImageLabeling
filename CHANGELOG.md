@@ -3,6 +3,66 @@
 Each `## <version>` section becomes the text of the GitHub release of that
 version: the Release workflow refuses to publish a version without one.
 
+## Unreleased
+
+### Added
+- After a prediction, an **Accept / Reject panel** in the top-left corner of
+  the image. Until the prediction is accepted or rejected (Enter / Escape
+  too), the image can be zoomed and moved (left or middle button, whatever
+  the tool) and the confidence changed, but the rest of the window does not
+  answer: a click elsewhere makes the panel flash red. A prediction left
+  pending could be painted later by mistake, or forgotten. The *Accept
+  Predictions* and *Clear Predictions* buttons of the ML panel are gone (the
+  panel replaces them).
+- *File > Export Image…* (Ctrl+Shift+E): saves the displayed image at full
+  size, as a PNG or JPEG, with the label layers shown on it and the
+  prediction on screen, without accepting it: nothing is written into the
+  project (an export into the project folder is refused, it would be read
+  as one of its images). JPEG is much faster on very large images.
+- Model cards. A model file only knew its labels by the number they had in the
+  project it was trained in: loaded in a project numbered otherwise, its
+  predictions landed on the wrong label, or nowhere, without a word. Saving a
+  model now also writes `<model>.pth.json` next to it, with the name and
+  colour of each label it predicts, the validation IoU of each label, and how
+  it was trained (backbone, decoder, tiles). The model file itself is
+  unchanged. When a model is loaded, its labels are matched to the project's
+  labels **by name**; the labels the project lacks are asked for (pick a
+  project label, or create it with the card's name and colour). A model
+  without a card (saved before, or trained outside the app) asks which label
+  each class predicts, preset to the label with the same number, and the
+  answers are written as its card; *Later* loads it as before, by number.
+  The tooltip of the ML status lists the labels the active model predicts.
+- *Models…* in the ML panel, under *Train Model*: the models of the project,
+  kept in `models.json` in its folder. Several models can predict together:
+  *Predict Current* asks every checked model, each on the labels of its card,
+  and merges their masks (a pixel predicted by any of them is kept). A model
+  can be limited to the images whose name contains some text (*Images*
+  column: several patterns separated by `;`, `*` and `?` allowed). *Add…*
+  adds model files (their labels matched as above), *Labels…* changes which
+  project label each class paints, *Details…* shows the card, *Save…* saves
+  the model trained in this session (one Save dialog, in `<project>/models/`
+  by default). A model is read from its file only when it first predicts, and
+  at most two stay in memory (`ml.models_in_memory` in parameters.json). A new
+  training joins the list, in place of the previous unsaved model. Only the
+  model predicting is on the GPU (the others wait in RAM), and a model file
+  is read in RAM first, so that a large encoder fits on a small GPU. Several
+  files can be added at once; the ones refused are listed in one message.
+  The *Images (name contains)* filter is also kept in the model's card
+  (`image_filter`), so a model added to another project comes with it; an
+  empty filter reads *all images*. When every checked model would predict on
+  the image (no filter tells them apart), *Predict Current* asks which ones
+  to use (a new confidence keeps that choice).
+- Model files trained (outside the app) with the histology encoders
+  Hibou-B or H-optimus-0 are loaded and predict: their architecture is built
+  without download, the weights come from the file. H-optimus-0 needs the
+  `timm` package. They are not offered for a training in the app.
+- A prediction shows a progress window (model after model, tile after tile),
+  with a *Cancel* button.
+
+### Changed
+- *Save Trained Model* and *Load Existing Model* left the ML training
+  settings: models are added, chosen and saved in *Models…*.
+
 ## 1.0.15 (2026-11-19)
 
 ### Added

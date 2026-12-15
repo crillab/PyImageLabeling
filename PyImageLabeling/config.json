@@ -187,30 +187,21 @@
                 "shortcut": ""
             },
             {
+                "name": "ml_models",
+                "name_view": "Models…",
+                "icon": "loaded",
+                "tooltip": "The models of the project: add saved models, choose which ones predict (several at once), and on which images; save the model just trained",
+                "checkable": false,
+                "slot": "ml_open_models",
+                "shortcut": ""
+            },
+            {
                 "name": "ml_predict",
                 "name_view": "Predict Current",
                 "icon": "magic_ball",
                 "tooltip": "Generate predictions for current image",
                 "checkable": false,
                 "slot": "ml_predict_current",
-                "shortcut": ""
-            },
-            {
-                "name": "ml_accept",
-                "name_view": "Accept Predictions",
-                "icon": "check",
-                "tooltip": "Convert predictions to annotations",
-                "checkable": false,
-                "slot": "ml_accept_predictions",
-                "shortcut": ""
-            },
-            {
-                "name": "ml_clear",
-                "name_view": "Clear Predictions",
-                "icon": "cleaner",
-                "tooltip": "Remove all predictions from current image",
-                "checkable": false,
-                "slot": "ml_clear_predictions",
                 "shortcut": ""
             },
             {

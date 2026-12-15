@@ -56,36 +56,51 @@ class LabelEvents(Events):
                     self._report_import(label_setting, None)
                 return
 
-            # Uncheck all activation buttons
-            for label_id in self.view.buttons_label_bar_temporary:
-                self.view.buttons_label_bar_temporary[label_id]["activation"].setChecked(False)
-
-            # Create a new label
-            label = self.model.new_label(label_setting.name, label_setting.labeling_mode, label_setting.color)
-
-            # Masks imported for this label: index them before the overlays
+            # Masks imported for this label: indexed before the overlays
             # are built, so they show up in the open project at once. The
             # project used to be reopened instead, which asked to save or
             # discard the unsaved strokes just to import a label.
             imported = label_setting.importdata is True
-            if imported:
-                for mask_path in label_setting.imported_files:
-                    self.model.load_labels_images(mask_path)
-
-            # Display the new label bar 
-            self.view.builder.build_new_layer_label_bar(label.get_label_id(), label_setting.name, label_setting.labeling_mode, label_setting.color)
-            
-            # Update the model with the new labal
-            self.model.update_labeling_overlays(label.get_label_id())        
-            
-            # Put the good labeling buttons according to the mode 
-            self.view.update_labeling_buttons(label_setting.labeling_mode)
+            self.add_label(
+                label_setting.name, label_setting.color,
+                label_setting.labeling_mode,
+                mask_paths=(label_setting.imported_files if imported
+                            else ()))
 
             if imported:
                 # the masks are on disk already: their label must be too
                 self.model.save_labels(self.model.save_directory)
                 self.ml_update_stats(immediate=True)
                 self._report_import(label_setting, label_setting.name)
+
+    def add_label(self, name, color, labeling_mode=None, mask_paths=()):
+        """Create a label in the open project, select it and show its bar.
+        Returns the new LabelItem."""
+        from PyQt6.QtGui import QColor
+        if labeling_mode is None:
+            labeling_mode = self.view.config["labeling_bar"]["pixel"]["name_view"]
+        if not isinstance(color, QColor):
+            color = QColor(*color) if isinstance(color, (list, tuple)) \
+                else QColor(color)
+
+        # Uncheck all activation buttons
+        for label_id in self.view.buttons_label_bar_temporary:
+            self.view.buttons_label_bar_temporary[label_id]["activation"].setChecked(False)
+
+        label = self.model.new_label(name, labeling_mode, color)
+        for mask_path in mask_paths:
+            self.model.load_labels_images(mask_path)
+
+        # Display the new label bar
+        self.view.builder.build_new_layer_label_bar(
+            label.get_label_id(), name, labeling_mode, color)
+
+        # Update the model with the new label
+        self.model.update_labeling_overlays(label.get_label_id())
+
+        # Put the good labeling buttons according to the mode
+        self.view.update_labeling_buttons(labeling_mode)
+        return label
 
     @staticmethod
     def _discard_import(label_setting):

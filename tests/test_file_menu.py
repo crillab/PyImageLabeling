@@ -36,7 +36,7 @@ def test_entries_are_grouped(app_stack):
 
     assert groups == [
         ["New Project…", "Open Project…", "Add Images…", "Import Labels…"],
-        ["Save", "Save Copy…"],
+        ["Save", "Save Copy…", "Export Image…"],
         ["Next Image", "Previous Image"],
         ["Recover Unsaved Annotations…"],
     ]

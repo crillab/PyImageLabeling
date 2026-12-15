@@ -104,13 +104,18 @@ class Builder:
                   "Import masks from another folder (binary, indexed or RGB) "
                   "as a new label of the open project.",
                   "Ctrl+Shift+L")
+        menu_only("export_image", "Export Image…", controller.export_image,
+                  "Save the displayed image at full size with its visible "
+                  "label layers and the prediction shown (not accepted), "
+                  "as a PNG or JPEG outside the project.",
+                  "Ctrl+Shift+E")
         menu_only("recover_annotations", "Recover Unsaved Annotations…",
                   controller.recover_annotations,
                   "Restore the auto-save snapshot when it holds work the "
                   "project files do not have (after a crash, for instance).")
 
         groups = [["new_project", "load", "add_images", "import_labels"],
-                  ["save", "save_copy"],
+                  ["save", "save_copy", "export_image"],
                   ["next_image", "previous_image"],
                   ["recover_annotations"]]
         # a file_bar entry added to the config later still gets a place
@@ -404,6 +409,20 @@ class Builder:
             else:
                 self.view.buttons_ml_bar[btn_name].setObjectName("without_parameters")
                 actions_layout.addWidget(self.view.buttons_ml_bar[btn_name])
+
+        # under Models…: which models predict now
+        models_button = self.view.buttons_ml_bar.get("ml_models")
+        self.view.ml_models_label = QLabel()
+        self.view.ml_models_label.setWordWrap(True)
+        self.view.ml_models_label.setText(
+            "No model: train one, or add one in Models…")
+        self.view.ml_models_label.setStyleSheet(
+            "color: gray; font-size: 11px; padding-left: 4px;")
+        if models_button is not None:
+            index = actions_layout.indexOf(models_button)
+            actions_layout.insertWidget(index + 1, self.view.ml_models_label)
+        else:
+            actions_layout.addWidget(self.view.ml_models_label)
 
         ml_bar_layout.addWidget(actions_frame)
 

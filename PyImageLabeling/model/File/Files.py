@@ -428,6 +428,75 @@ class Files(Base):
             return os.path.normpath(os.path.dirname(self.file_paths[0]))
         return ""
 
+    def render_current_image(self):
+        """The displayed image as one QImage at full resolution: the image
+        with every visible label layer and shape on it, and the prediction
+        shown (not accepted) when there is one. None when no image is
+        shown."""
+        from PyQt6.QtGui import QImage, QPainter
+        from PyQt6.QtCore import QRectF
+        image_item = self.get_current_image_item()
+        if image_item is None or not image_item.is_displayed_in_scene:
+            return None
+        source = image_item.get_qrectf()
+        width, height = int(source.width()), int(source.height())
+        result = QImage(width, height, QImage.Format.Format_ARGB32)
+        result.fill(Qt.GlobalColor.white)
+        scene = self.view.zoomable_graphics_view.scene
+        painter = QPainter(result)
+        try:
+            scene.render(painter, QRectF(0, 0, width, height), source,
+                         Qt.AspectRatioMode.IgnoreAspectRatio)
+        finally:
+            painter.end()
+        return result
+
+    def export_image(self, path=None):
+        """File > Export Image: save the displayed image, with its visible
+        layers and the prediction shown, as a picture outside the project.
+        Nothing is accepted or saved in the project. Returns the path
+        written, or None."""
+        image_item = self.get_current_image_item()
+        if image_item is None:
+            QMessageBox.information(self.view, "No image",
+                                    "Open a project and show an image first.")
+            return None
+        project_dir = self.project_directory()
+        stem = os.path.splitext(os.path.basename(image_item.path_image))[0]
+        if path is None:
+            start = os.path.join(os.path.dirname(project_dir) or project_dir,
+                                 stem + "_view.png")
+            path, _ = QFileDialog.getSaveFileName(
+                self.view, "Export the displayed image", start,
+                "PNG image (*.png);;JPEG image (*.jpg *.jpeg)",
+                options=QFileDialog.Option.DontUseNativeDialog)
+            if not path:
+                return None
+        if not os.path.splitext(path)[1]:
+            path += ".png"
+        if project_dir and os.path.normcase(os.path.abspath(
+                os.path.dirname(path))) == os.path.normcase(
+                os.path.abspath(project_dir)):
+            QMessageBox.warning(
+                self.view, "Export Image",
+                "Choose a folder outside the project: an image saved in the "
+                "project folder would be opened as one of its images.")
+            return None
+        from PyQt6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            picture = self.render_current_image()
+            ok = picture is not None and picture.save(path)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            QMessageBox.warning(self.view, "Export Image",
+                                f"Could not write {path}.")
+            return None
+        log.info("Exported the displayed image to %s", path)
+        self.view.statusBar().showMessage(f"Exported {path}", 5000)
+        return path
+
     def new_project(self, folder=None):
         """Start an empty project in a folder, to fill with File > Add
         Images and File > Import Labels. Returns True once it is open.
