@@ -21,6 +21,10 @@ class eventEater(QObject):
         except RecursionError:
             return False
 
+        pending = getattr(self.controler, "ml_review_pending", None)
+        if pending is not None and pending():
+            return self._review_event(event)
+
         if event.type() == QEvent.Type.GraphicsSceneMousePress and event.button() == Qt.MouseButton.LeftButton:
             if self.model.checked_button == "zoom_plus":
                 self.model.start_zoom_plus()
@@ -119,6 +123,27 @@ class eventEater(QObject):
         return True
 
         
+    def _review_event(self, event):
+        """A prediction waits for Accept / Reject: the image only moves
+        (left or middle button) and zooms (wheel), whatever the tool."""
+        kind = event.type()
+        drag = (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton)
+        if kind == QEvent.Type.GraphicsSceneMousePress and \
+                event.button() in drag:
+            self.model.start_move_tool(event)
+        elif kind == QEvent.Type.GraphicsSceneMouseMove:
+            self.model.move_move_tool(event)
+        elif kind == QEvent.Type.GraphicsSceneMouseRelease and \
+                event.button() in drag:
+            if self.model.move_tool_activation:
+                self.model.end_move_tool()
+        elif kind == QEvent.Type.Wheel and \
+                self.model.move_tool_activation is False:
+            if hasattr(self.view, 'zoomable_graphics_view'):
+                self.view.zoomable_graphics_view.wheelEvent(event)
+        return True
+
+
 class Events:
     def __init__(self):
         self.view = None

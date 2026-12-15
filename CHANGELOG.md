@@ -6,6 +6,14 @@ version: the Release workflow refuses to publish a version without one.
 ## Unreleased
 
 ### Added
+- After a prediction, an **Accept / Reject panel** in the top-left corner of
+  the image. Until the prediction is accepted or rejected (Enter / Escape
+  too), the image can be zoomed and moved (left or middle button, whatever
+  the tool) and the confidence changed, but the rest of the window does not
+  answer: a click elsewhere makes the panel flash red. A prediction left
+  pending could be painted later by mistake, or forgotten. The *Accept
+  Predictions* and *Clear Predictions* buttons of the ML panel are gone (the
+  panel replaces them).
 - *File > Export Image…* (Ctrl+Shift+E): saves the displayed image at full
   size, as a PNG or JPEG, with the label layers shown on it and the
   prediction on screen, without accepting it: nothing is written into the

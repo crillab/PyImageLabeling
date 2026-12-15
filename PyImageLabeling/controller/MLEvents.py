@@ -228,6 +228,7 @@ class MLEvents(Events):
                 used.append(name)
         except PredictionCancelled:
             self.model.ml_predictions_image = None
+            self.ml_review_end()
             self.view.statusBar().showMessage("Prediction cancelled")
             return
         finally:
@@ -258,6 +259,10 @@ class MLEvents(Events):
         if failed:
             message += " — not used: " + "; ".join(failed)
         self.view.statusBar().showMessage(message)
+        if parts:
+            self.ml_review_start()
+        else:
+            self.ml_review_end()
 
     def _ml_compute_predictions(self, current_image_path, confidence,
                                 has_detection, has_segmentation):
@@ -290,6 +295,7 @@ class MLEvents(Events):
         Accept both box predictions AND segmentation.
         Clears predictions after acceptance.
         """
+        self.ml_review_end()
         accepted_boxes        = 0
         accepted_segmentation = False
 
@@ -333,12 +339,99 @@ class MLEvents(Events):
     
     def ml_clear_predictions(self):
         """Clear all predictions from current image"""
+        self.ml_review_end()
         self.ml_predictions_current = []
         if hasattr(self.model, 'ml_segmentation_pixmap'):
             self.model.ml_segmentation_pixmap = None
         self.model.ml_forget_predictions()
         self.view.statusBar().showMessage("Predictions cleared")
     
+    # ------------------------------------------------------------------
+    # Review of a prediction: Accept / Reject panel over the image
+    # ------------------------------------------------------------------
+
+    ml_review_active = False
+
+    def _ml_review_parts(self):
+        panel = getattr(self, "_ml_review_panel", None)
+        if panel is None:
+            from PyImageLabeling.view.PredictionReviewPanel import (
+                PredictionReviewGuard, PredictionReviewPanel)
+            panel = PredictionReviewPanel(
+                self.view.zoomable_graphics_view,
+                self.ml_accept_predictions, self.ml_reject_predictions)
+            self._ml_review_panel = panel
+            self._ml_review_guard = PredictionReviewGuard(
+                self.view, panel, self._ml_review_allowed,
+                self.ml_accept_predictions, self.ml_reject_predictions,
+                self.ml_review_pending)
+        return self._ml_review_panel, self._ml_review_guard
+
+    def _ml_review_allowed(self):
+        """Widgets of the main window that still answer during a review:
+        the image (zoom, move) and the confidence."""
+        view = self.view
+        return [view.zoomable_graphics_view,
+                getattr(view, "ml_confidence_slider", None),
+                getattr(view, "ml_show_predictions_checkbox", None)]
+
+    def _ml_predicted_labels(self):
+        """[(name, QColor)] of the labels the shown prediction paints."""
+        from PyQt6.QtGui import QColor
+        items = self.model.get_label_items()
+        ids = [lid for lid, mask in
+               (getattr(self.model, "ml_segmentation_predictions", None)
+                or {}).items()
+               if isinstance(mask, np.ndarray) and np.any(mask > 0)]
+        out = []
+        for lid in ids:
+            if lid in items:
+                out.append((items[lid].get_name(), items[lid].get_color()))
+            else:
+                out.append((f"label {lid}", QColor(255, 0, 0)))
+        names = {name for name, _ in out}
+        for pred in self.ml_predictions_current or []:
+            name = pred[5] if len(pred) == 6 and pred[5] else "boxes"
+            if name not in names:
+                names.add(name)
+                color = next((i.get_color() for i in items.values()
+                              if i.get_name() == name), QColor(0, 100, 255))
+                out.append((name, color))
+        return out
+
+    def ml_review_start(self):
+        """A prediction is shown: until it is accepted or rejected, only
+        zoom, move and the confidence answer (see PredictionReviewPanel)."""
+        panel, guard = self._ml_review_parts()
+        self.ml_review_active = True
+        panel.show_for(self._ml_predicted_labels())
+        guard.install()
+
+    def ml_review_end(self):
+        self.ml_review_active = False
+        panel = getattr(self, "_ml_review_panel", None)
+        if panel is not None:
+            panel.hide()
+            self._ml_review_guard.remove()
+
+    def ml_review_pending(self):
+        """True while a review is open on predictions that still exist
+        (closed on the way when they were dropped by other means)."""
+        if not self.ml_review_active:
+            return False
+        model = self.model
+        if self.ml_predictions_current or (
+                getattr(model, "ml_segmentation_predictions", None)
+                and model.ml_predictions_are_current()):
+            return True
+        self.ml_review_end()
+        return False
+
+    def ml_reject_predictions(self):
+        """Reject: the prediction is dropped, nothing is painted."""
+        self.ml_clear_predictions()
+        self.view.statusBar().showMessage("Prediction rejected")
+
     def ml_toggle_predictions(self, state):
         """Toggle visibility of predictions"""
         show = (state == Qt.CheckState.Checked.value)

@@ -169,6 +169,8 @@ def reset_app(controller, view, model):
     model.other_labels_as_background = True
     controller._al_ranking = None
     controller._al_pos = -1
+    if hasattr(controller, "ml_review_end"):
+        controller.ml_review_end()
     try:
         view.file_bar_list.clear()
     except Exception:
