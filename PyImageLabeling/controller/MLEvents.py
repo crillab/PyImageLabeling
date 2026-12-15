@@ -366,6 +366,12 @@ class MLEvents(Events):
                 "Use ML > Save Trained Model to keep it."
             )
 
+        if info.get("labels"):
+            tooltip += "\n\nPredicts: " + ", ".join(info["labels"])
+            if not info.get("card"):
+                tooltip += ("\n(no model card: labels matched by their "
+                            "number when trained)")
+
         label.setText(text)
         label.setStyleSheet("color: green;")
         label.setToolTip(tooltip)
@@ -620,3 +626,122 @@ class MLEvents(Events):
             self._ml_selected_image_paths = mlsetting.selected_image_paths
             log.info(f"ML settings applied. "
                      f"{len(self._ml_selected_image_paths)} images selected for training.")
+
+    # ------------------------------------------------------------------
+    # Labels of a loaded model (model card)
+    # ------------------------------------------------------------------
+
+    def ml_resolve_model_labels(self, parent=None):
+        """Point each class of the model just loaded at a project label.
+
+        With a card, the labels are matched by name; only those the project
+        lacks are asked. Without a card, the user is asked what each class
+        predicts and the answers are written as the model's card.
+        Returns "matched", "asked", "by_number" or None (nothing to do).
+        """
+        from PyImageLabeling.model.ML import ModelCard
+        from PyImageLabeling.controller.settings.ModelCardDialog import (
+            ModelCardDialog, MODE_WRITE, MODE_MATCH, NEW_LABEL,
+        )
+        model = self.model
+        classes = model.ml_model_classes()        # [(class, trained id)]
+        if not classes:
+            return None
+        project = {lid: item.get_name()
+                   for lid, item in model.label_items.items()}
+        card = model.ml_model_card()
+        path = model.ml_model_info().get("path")
+
+        if card is not None:
+            by_class = {int(e["class"]): e for e in card["labels"]}
+            matches = ModelCard.match_labels(card["labels"], project)
+            if all(lid is not None for lid in matches.values()):
+                model.ml_apply_label_mapping(matches)
+                return "matched"
+            mode = MODE_MATCH
+            rows = []
+            for cls, _ in classes:
+                entry = by_class[cls]
+                rows.append((cls, f"'{entry['name']}'",
+                             matches.get(cls), entry["name"],
+                             entry.get("color")
+                             and self._ml_qcolor(entry["color"])))
+        else:
+            mode = MODE_WRITE
+            guess = ModelCard.guess_by_number(classes, project)
+            rows = [(cls, f"Label {lid} when trained",
+                     guess[cls], "", None) for cls, lid in classes]
+
+        dialog = ModelCardDialog(
+            parent if parent is not None else self.view, mode, path,
+            self._ml_model_summary(), rows, project)
+        if not dialog.exec():
+            # as before cards: each class goes to the label with its number
+            missing = [lid for _, lid in classes if lid not in project]
+            if missing:
+                self._ml_status_message(
+                    "Model loaded without matching its labels: "
+                    f"label(s) {', '.join(map(str, missing))} are not in "
+                    "this project, their predictions are dropped.")
+            return "by_number"
+
+        trained_ids = dict(classes)
+        mapping, card_labels = {}, []
+        for cls, choice in dialog.choices().items():
+            if choice[0] == NEW_LABEL:
+                label = self.add_label(choice[1], choice[2])
+                lid = label.get_label_id()
+                project[lid] = choice[1]
+            else:
+                lid = choice[1]
+            mapping[cls] = lid
+            item = model.label_items.get(lid)
+            card_labels.append({
+                "class": cls, "label_id": trained_ids[cls],
+                "name": project[lid],
+                "color": item.get_color() if item else None})
+        model.ml_apply_label_mapping(mapping)
+
+        if mode == MODE_WRITE and path:
+            new_card = ModelCard.build_card(
+                card_labels, notes=dialog.notes(),
+                training=ModelCard.training_summary(model))
+            new_card["written_by"] = "user, for a model without card"
+            try:
+                ModelCard.write_card(path, new_card)
+                model.ml_set_model_card(new_card)
+            except OSError as e:
+                QMessageBox.warning(
+                    self.view, "Model card not saved",
+                    "The labels are used for now, but the card could not be "
+                    f"written next to the model:\n{e}")
+        return "asked"
+
+    @staticmethod
+    def _ml_qcolor(rgb):
+        from PyQt6.QtGui import QColor
+        try:
+            return QColor(*[int(c) for c in rgb[:3]])
+        except (TypeError, ValueError):
+            return None
+
+    def _ml_model_summary(self):
+        """One line on the live model, for the card dialog."""
+        from PyImageLabeling.model.ML import ModelCard
+        info = self.model.ml_model_info()
+        summary = ModelCard.training_summary(self.model)
+        parts = [info.get("kind") or "model"]
+        tiles = summary.get("tiles")
+        if tiles:
+            parts.append(f"tiles {tiles.get('tile_size')} px")
+        n = len(self.model.ml_model_classes())
+        parts.append(f"{n} class{'es' if n > 1 else ''} + background")
+        if "validation_miou" in summary:
+            parts.append(f"validation mIoU {summary['validation_miou']:.2f}")
+        return " · ".join(parts)
+
+    def _ml_status_message(self, text):
+        try:
+            self.view.statusBar().showMessage(text, 10000)
+        except (AttributeError, RuntimeError):
+            pass

@@ -3,6 +3,24 @@
 Each `## <version>` section becomes the text of the GitHub release of that
 version: the Release workflow refuses to publish a version without one.
 
+## Unreleased
+
+### Added
+- Model cards. A model file only knew its labels by the number they had in the
+  project it was trained in: loaded in a project numbered otherwise, its
+  predictions landed on the wrong label, or nowhere, without a word. Saving a
+  model now also writes `<model>.pth.json` next to it, with the name and
+  colour of each label it predicts, the validation IoU of each label, and how
+  it was trained (backbone, decoder, tiles). The model file itself is
+  unchanged. When a model is loaded, its labels are matched to the project's
+  labels **by name**; the labels the project lacks are asked for (pick a
+  project label, or create it with the card's name and colour). A model
+  without a card (saved before, or trained outside the app) asks which label
+  each class predicts, preset to the label with the same number, and the
+  answers are written as its card; *Later* loads it as before, by number.
+  The ML settings and the status bar list the labels the active model
+  predicts.
+
 ## 1.0.15 (2026-11-19)
 
 ### Added

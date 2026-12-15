@@ -16,6 +16,7 @@ from torch.utils.data import Dataset, DataLoader
 
 from PyImageLabeling.logging_setup import get_logger
 from PyImageLabeling.model.ML import DinoBackbone, LabelStats, Tiling
+from PyImageLabeling.model.ML import ModelCard
 log = get_logger("ml.predictor")
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -1054,6 +1055,8 @@ class MLPredictor(Base):
         self._model_origin = None   # "trained" | "loaded"
         self._model_saved  = False
         self._model_path   = None
+        # the card of the live model (ModelCard), None when it has none
+        self._model_card   = None
 
         self.image_size            = 416
         self.confidence_threshold  = 0.3
@@ -1974,6 +1977,7 @@ class MLPredictor(Base):
         self._model_origin = "trained"
         self._model_saved  = False
         self._model_path   = None
+        self._model_card   = None
         log(f"TRAINING COMPLETE! Best loss: {best_loss:.4f}")
 
         # ---- held-out evaluation --------------------------------------
@@ -2591,6 +2595,7 @@ class MLPredictor(Base):
         self._model_origin = "trained"
         self._model_saved  = False
         self._model_path   = None
+        self._model_card   = None
         try:
             self.controller.ml_update_status()
         except Exception:
@@ -3177,6 +3182,20 @@ class MLPredictor(Base):
         log.info(f"ML model saved to {path}")
         self.ml_mark_model_saved(path)
 
+        # the card names the labels: without it the file only knows their
+        # numbers in this project
+        card = ModelCard.build_card(
+            self.ml_card_labels(),
+            training=ModelCard.training_summary(self))
+        card_error = None
+        try:
+            ModelCard.write_card(path, card)
+            self._model_card = card
+        except OSError as e:
+            log.error(f"Model saved, but its card could not be written: {e}")
+            card_error = str(e)
+        return {"path": path, "card_error": card_error}
+
     def load_model_file(self, file_path):
         if not os.path.exists(file_path):
             log.error(f"Model file not found: {file_path}")
@@ -3250,6 +3269,10 @@ class MLPredictor(Base):
             self._model_origin = "loaded"
             self._model_saved  = True
             self._model_path   = file_path
+            # the labels are matched to the project afterwards
+            # (MLEvents.ml_resolve_model_labels)
+            self._model_card = ModelCard.read_card(
+                file_path, self.ml_class_to_label_id())
 
             log.info(f"✅ Model loaded successfully from {file_path}")
             return True
@@ -3353,7 +3376,73 @@ class MLPredictor(Base):
             "path":        self._model_path,
             "can_detect":  can_detect,
             "can_segment": can_segment,
+            # names of the project labels its predictions land on
+            "labels":      ([self._label_name_or_number(lid)
+                             for _, lid in self.ml_model_classes()]
+                            if trained else []),
+            "card":        bool(trained and self.ml_model_card()),
         }
+
+    # ------------------------------------------------------------------
+    # Labels of the live model, and its card (ModelCard)
+    # ------------------------------------------------------------------
+
+    def ml_class_to_label_id(self):
+        """{class: label id} of the live model (the probe keeps its own)."""
+        probe = getattr(self, "probe", None)
+        if probe is not None:
+            return dict(probe.class_to_label_id)
+        return dict(self.class_to_label_id or {})
+
+    def ml_model_classes(self):
+        """[(class, label id)] the live model predicts, background left
+        out."""
+        return ModelCard.model_classes(self.ml_class_to_label_id())
+
+    def ml_card_labels(self):
+        """The labels of the live model as the card names them: the
+        project's names and colours for the label ids it predicts."""
+        metrics = getattr(self, "val_metrics", None) or {}
+        ious = metrics.get("seg_iou") or {}
+        out = []
+        for cls, lid in self.ml_model_classes():
+            item = (getattr(self, "label_items", None) or {}).get(lid)
+            entry = {"class": cls, "label_id": lid,
+                     "name": item.get_name() if item else f"label_{lid}",
+                     "color": item.get_color() if item else None}
+            if cls in ious:
+                entry["validation_iou"] = round(float(ious[cls]), 4)
+            out.append(entry)
+        return out
+
+    def _label_name_or_number(self, lid):
+        item = (getattr(self, "label_items", None) or {}).get(lid)
+        return item.get_name() if item else f"label {lid} (not in project)"
+
+    def ml_model_card(self):
+        return getattr(self, "_model_card", None)
+
+    def ml_set_model_card(self, card):
+        self._model_card = card
+
+    def ml_apply_label_mapping(self, mapping):
+        """Point the classes of the live model at project labels.
+
+        mapping: {class: project label id}. Classes left out keep their id.
+        From then on the predictions of a class land on that label.
+        """
+        mapping = {int(c): int(l) for c, l in mapping.items()}
+
+        def remap(class_to_label_id):
+            return {int(c): mapping.get(int(c), int(l))
+                    for c, l in class_to_label_id.items()}
+
+        probe = getattr(self, "probe", None)
+        if probe is not None:
+            probe.class_to_label_id = remap(probe.class_to_label_id)
+        self.class_to_label_id = remap(self.class_to_label_id or {})
+        self.label_id_to_class = {l: c for c, l
+                                  in self.class_to_label_id.items()}
 
     def ml_mark_model_saved(self, path):
         """The in-memory model now has a file behind it."""
@@ -3373,6 +3462,7 @@ class MLPredictor(Base):
         self._model_origin     = None
         self._model_saved      = False
         self._model_path       = None
+        self._model_card       = None
         self.label_id_to_class = {}
         self.class_to_label_id = {}
         self.val_metrics       = {}

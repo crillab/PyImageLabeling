@@ -152,6 +152,7 @@ def reset_app(controller, view, model):
     model._seg_val_loader = None
     model.label_id_to_class = {}
     model.class_to_label_id = {}
+    model._model_card = None
     model.tiling = None
     model._seg_val_sources = None
     model.tiling_mode = "off"

@@ -27,8 +27,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QImageReader, QPixmap, QScreen
-
-
+from PyImageLabeling.logging_setup import get_logger
 from PyImageLabeling.model.Utils import Utils
 from PyImageLabeling.model.ML.MLPredictor import (
     BACKBONE_NAMES,
@@ -44,6 +43,8 @@ from PyImageLabeling.model.ML.MLPredictor import (
 )
 from PyImageLabeling.model.ML import DinoBackbone, LabelStats, Tiling
 import os
+
+log = get_logger("controller.ml_setting")
 
 
 class LabelStatsWorker(QThread):
@@ -1019,10 +1020,16 @@ class MLSetting(QDialog):
         if info["can_segment"]:
             can.append("segmentation")
 
+        labels = ""
+        if info.get("labels"):
+            labels = "<br>Labels: " + ", ".join(info["labels"])
+            if not info.get("card"):
+                labels += " <i>(no model card)</i>"
         self.active_model_label.setText(
             f"<b>Active model:</b> {info['kind']}<br>"
             f"Source: {state}<br>"
             f"Predicts: {', '.join(can) if can else 'nothing'}"
+            + labels
             + (f"<br>{detail}" if detail else "")
         )
         self.active_model_label.setToolTip(detail)
@@ -1052,7 +1059,7 @@ class MLSetting(QDialog):
         if directory:
             # Pass the model name to the save function
             # You may need to modify save_model_file to accept the name parameter
-            self.model.save_model_file(directory, model_name)
+            result = self.model.save_model_file(directory, model_name)
             # the active model now has a file behind it: refresh both the
             # dialog and the status bar so it stops saying "not saved"
             self._refresh_active_model_label()
@@ -1060,7 +1067,14 @@ class MLSetting(QDialog):
                 self.model.controller.ml_update_status()
             except Exception:
                 pass
-            QMessageBox.information(self, "Saved", f"Model '{model_name}' saved successfully.")
+            if result and result.get("card_error"):
+                QMessageBox.warning(
+                    self, "Saved without its card",
+                    f"Model '{model_name}' saved, but its card (the names "
+                    "of its labels) could not be written next to it:\n"
+                    f"{result['card_error']}")
+            else:
+                QMessageBox.information(self, "Saved", f"Model '{model_name}' saved successfully.")
 
 
     def _load_model(self):
@@ -1074,6 +1088,12 @@ class MLSetting(QDialog):
         if file_path:
             success = self.model.load_model_file(file_path)
             if success:
+                # which project label each class predicts: by name from the
+                # model card, or asked (and written as its card)
+                try:
+                    self.model.controller.ml_resolve_model_labels(self)
+                except Exception:
+                    log.exception("Could not match the labels of the model")
                 self.loaded_model_name = os.path.splitext(os.path.basename(file_path))[0]
                 self._refresh_load_button()
                 # loading replaces whatever was live, and predictions now come
